@@ -1,6 +1,3 @@
-<div class="plugin__mobile-header">
-    { title }
-</div>
 <section class="plugin__content">
     <div
         class="plugin__title plugin__title--chevron-back"
@@ -9,18 +6,23 @@
     { title }
     </div>
 
-    {#if loading}
-        <p class="size-s">Chargement des données JTWC…</p>
-    {/if}
+    <div class="bar" on:click={ () => (opened = !opened) }>
+        <span>🌀 <b>JTWC</b> · { summary }</span>
+        <span class="toggle">{ opened ? 'Fermer ▾' : 'Menu ▴' }</span>
+    </div>
+
     {#if error}
-        <p class="rounded-box bg-error size-s mb-10">{ error }</p>
+        <p class="note">{ error }</p>
     {/if}
     {#if stale}
-        <p class="rounded-box bg-error size-s mb-10">Données anciennes, reçues le { both(generated) }. Vérifie l'action donnees-jtwc sur GitHub.</p>
+        <p class="note">Données anciennes du { both(generated) }. Vérifie l'action donnees-jtwc.</p>
     {/if}
     {#if demo}
-        <p class="rounded-box bg-error size-s mb-10">EXEMPLE : ancien bulletin du 7 octobre 2026, ce n'est pas la situation actuelle.</p>
+        <p class="note">EXEMPLE du 7 octobre 2026, pas la situation actuelle.</p>
     {/if}
+
+    {#if opened}
+    <div class="menu">
     {#if failed.length}
         <p class="size-xs mb-10">Fichiers non lus : { failed.join(', ') }. Vérifie sur le site du JTWC.</p>
     {/if}
@@ -43,7 +45,7 @@
     {/if}
 
     {#each storms as s (s.id)}
-        <div class="card" on:click={ () => focus(s.position.lat, s.position.lon) }>
+        <div class="card" on:click={ () => pick(s.position.lat, s.position.lon) }>
             <b>{ s.label }</b>{#if s.final} · dernier bulletin{/if}<br />
             {#if s.kind === 'warning'}
                 <span class="dot" style="background:{ colour(s.position.wind) }"></span>
@@ -58,7 +60,7 @@
 
     {#if showInvests}
         {#each invests as inv (inv.code)}
-            <div class="card" on:click={ () => focus(inv.lat, inv.lon) }>
+            <div class="card" on:click={ () => pick(inv.lat, inv.lon) }>
                 <b>Invest { inv.code }</b><br />
                 Risque de cyclone sous 24 h : { inv.chance || 'non précisé' }
             </div>
@@ -75,6 +77,8 @@
         ceux de Météo-France ou du FMS (10 minutes). Ne remplace pas les alertes officielles.
         {#if generated && !demo}<br />Données reçues : { both(generated) }{/if}
     </p>
+    </div>
+    {/if}
 </section>
 
 <script lang="ts">
@@ -118,6 +122,22 @@
     let layers: any[] = [];
     let timer: ReturnType<typeof setInterval>;
     let request = 0;
+
+    // Sur téléphone le menu reste replié pour laisser la carte visible.
+    const narrow = window.innerWidth < 768;
+    let opened = !narrow;
+
+    $: summary = loading
+        ? 'chargement…'
+        : [
+              storms.length ? `${storms.length} système${storms.length > 1 ? 's' : ''}` : 'aucun cyclone',
+              showInvests && invests.length ? `${invests.length} invest${invests.length > 1 ? 's' : ''}` : '',
+          ].filter(Boolean).join(' · ');
+
+    const pick = (lat: number, lon: number) => {
+        focus(lat, lon);
+        opened = !narrow;
+    };
 
     const colour = (kt: number) => SCALE.find(s => kt <= s.max)!.c;
     const kmh = (kt: number) => Math.round(kt * 1.852);
@@ -291,7 +311,7 @@
         invests = [];
         storms = [parseTcw(EXEMPLE, 'wp2726')];
         draw();
-        focus(storms[0].position.lat, storms[0].position.lon);
+        pick(storms[0].position.lat, storms[0].position.lon);
     };
 
     export const onopen = (_params: unknown) => satellite();
@@ -310,6 +330,36 @@
 </script>
 
 <style lang="less">
+    .bar {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 10px;
+        margin-bottom: 4px;
+        border-radius: 16px;
+        border: 1px solid rgba(128, 128, 128, 0.5);
+        font-size: 13px;
+        cursor: pointer;
+    }
+    .toggle {
+        white-space: nowrap;
+        opacity: 0.8;
+    }
+    .note {
+        font-size: 11px;
+        margin: 2px 0 4px;
+        padding: 3px 8px;
+        border-radius: 6px;
+        background: rgba(200, 50, 50, 0.85);
+        color: #fff;
+    }
+    @media (max-width: 767px) {
+        .menu {
+            max-height: 45vh;
+            overflow-y: auto;
+        }
+    }
     .opt {
         display: block;
         font-size: 13px;
