@@ -1,0 +1,311 @@
+<div class="plugin__mobile-header">
+    { title }
+</div>
+<section class="plugin__content">
+    <div
+        class="plugin__title plugin__title--chevron-back"
+        on:click={ () => bcast.emit('rqstOpen', 'menu') }
+    >
+    { title }
+    </div>
+
+    {#if loading}
+        <p class="size-s">Chargement des données JTWC…</p>
+    {/if}
+    {#if error}
+        <p class="rounded-box bg-error size-s mb-10">{ error }</p>
+    {/if}
+    {#if stale}
+        <p class="rounded-box bg-error size-s mb-10">Données anciennes, reçues le { both(generated) }. Vérifie l'action donnees-jtwc sur GitHub.</p>
+    {/if}
+    {#if demo}
+        <p class="rounded-box bg-error size-s mb-10">EXEMPLE : ancien bulletin du 7 octobre 2026, ce n'est pas la situation actuelle.</p>
+    {/if}
+    {#if failed.length}
+        <p class="size-xs mb-10">Fichiers non lus : { failed.join(', ') }. Vérifie sur le site du JTWC.</p>
+    {/if}
+
+    <div class="mb-10">
+        <button class="button button--variant-orange size-s" on:click={ () => load() }>Actualiser</button>
+        <button class="button size-s" on:click={ satellite }>Image satellite</button>
+        <button class="button size-s" on:click={ demo ? () => load() : showDemo }>
+            { demo ? 'Quitter l’exemple' : 'Voir un exemple' }
+        </button>
+    </div>
+
+    <label class="opt"><input type="checkbox" bind:checked={ showPast } on:change={ draw } /> Trajectoire passée</label>
+    <label class="opt"><input type="checkbox" bind:checked={ showRadii } on:change={ draw } /> Rayons de vent actuels (34, 50, 64 kt)</label>
+    <label class="opt"><input type="checkbox" bind:checked={ showFutureRadii } on:change={ draw } /> Rayons de vent prévus (34 kt)</label>
+    <label class="opt mb-10"><input type="checkbox" bind:checked={ showInvests } on:change={ draw } /> Zones suspectes (invests)</label>
+
+    {#if !loading && !error && !storms.length}
+        <p class="size-s mb-10">Aucun cyclone ni alerte de formation en cours au JTWC.</p>
+    {/if}
+
+    {#each storms as s (s.id)}
+        <div class="card" on:click={ () => focus(s.position.lat, s.position.lon) }>
+            <b>{ s.label }</b>{#if s.final} · dernier bulletin{/if}<br />
+            {#if s.kind === 'warning'}
+                <span class="dot" style="background:{ colour(s.position.wind) }"></span>
+                { s.position.wind } kt ({ kmh(s.position.wind) } km/h){#if s.pressure} · { s.pressure } hPa{/if}<br />
+                {#if s.move}Déplacement : { s.move.dir }° à { kmh(s.move.kt) } km/h<br />{/if}
+                Bulletin n°{ s.warningNo } · position de { both(s.position.t) }
+            {:else}
+                Risque de formation sous 24 h : { s.chance || 'non précisé' }
+            {/if}
+        </div>
+    {/each}
+
+    {#if showInvests}
+        {#each invests as inv (inv.code)}
+            <div class="card" on:click={ () => focus(inv.lat, inv.lon) }>
+                <b>Invest { inv.code }</b><br />
+                Risque de cyclone sous 24 h : { inv.chance || 'non précisé' }
+            </div>
+        {/each}
+    {/if}
+
+    <div class="size-xs mt-10">
+        {#each SCALE as step}
+            <span class="leg"><span class="dot" style="background:{ step.c }"></span>{ step.t }</span>
+        {/each}
+    </div>
+    <p class="size-xs mt-10">
+        Source : JTWC (US Navy / Air Force). Vents moyennés sur 1 minute, donc plus élevés que
+        ceux de Météo-France ou du FMS (10 minutes). Ne remplace pas les alertes officielles.
+        {#if generated && !demo}<br />Données reçues : { both(generated) }{/if}
+    </p>
+</section>
+
+<script lang="ts">
+    import bcast from '@windy/broadcast';
+    import store from '@windy/store';
+    import { map } from '@windy/map';
+    import { onDestroy, onMount } from 'svelte';
+
+    import config from './pluginConfig';
+    import { parseTcw, parseAbpw, unwrap, quadrantRing, corridor } from './jtwc';
+    import type { Storm, Invest, Fix } from './jtwc';
+    import { EXEMPLE } from './exemple';
+
+    const { title } = config;
+
+    // Données préparées par GitHub (action donnees-jtwc). __REPO__ est rempli à la publication.
+    const SOURCE = 'https://raw.githubusercontent.com/__REPO__/data/jtwc.json';
+    const REF_LON = 165; // Nouvelle-Calédonie, pour rester continu autour du 180°
+
+    const SCALE = [
+        { max: 33, c: '#5ec8ff', t: '< 63 km/h' },
+        { max: 47, c: '#4ade80', t: '63-87' },
+        { max: 63, c: '#facc15', t: '89-117' },
+        { max: 89, c: '#fb923c', t: '119-165' },
+        { max: 115, c: '#ef4444', t: '167-213' },
+        { max: Infinity, c: '#d946ef', t: '≥ 215' },
+    ];
+
+    let storms: Storm[] = [];
+    let invests: Invest[] = [];
+    let failed: string[] = [];
+    let error: string | null = null;
+    let loading = false;
+    let stale = false;
+    let demo = false;
+    let generated = 0;
+    let showPast = true;
+    let showRadii = true;
+    let showFutureRadii = false;
+    let showInvests = true;
+    let layers: any[] = [];
+    let timer: ReturnType<typeof setInterval>;
+    let request = 0;
+
+    const colour = (kt: number) => SCALE.find(s => kt <= s.max)!.c;
+    const kmh = (kt: number) => Math.round(kt * 1.852);
+    const esc = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+
+    const fmt = (t: number, timeZone: string) =>
+        new Intl.DateTimeFormat('fr-FR', {
+            timeZone, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
+        }).format(new Date(t));
+    const both = (t: number) => `${fmt(t, 'Pacific/Noumea')} NC (${fmt(t, 'UTC')} UTC)`;
+
+    const satellite = () => store.set('overlay', 'satellite');
+
+    const clear = () => {
+        layers.forEach(l => l.remove());
+        layers = [];
+    };
+
+    const add = (layer: any) => {
+        layer.addTo(map);
+        layers.push(layer);
+        return layer;
+    };
+
+    const focus = (lat: number, lon: number) => map.setView([lat, unwrap(lon, REF_LON)], 5);
+
+    const dot = (lat: number, lon: number, fill: string, radius: number, html: string) =>
+        add(
+            new L.CircleMarker([lat, lon], {
+                radius, color: '#000', weight: 1.5, fillColor: fill, fillOpacity: 1,
+            }),
+        ).bindPopup(html);
+
+    const line = (points: [number, number][], dashed: boolean) => {
+        add(new L.Polyline(points, { color: '#000', weight: 5, opacity: 0.5 }));
+        add(new L.Polyline(points, { color: '#fff', weight: 2.5, dashArray: dashed ? '6 7' : undefined }));
+    };
+
+    const ring = (points: [number, number][], c: string, fill = 0.12) =>
+        add(new L.Polygon(points, { color: c, weight: 1.5, fillColor: c, fillOpacity: fill, interactive: false }));
+
+    const drawStorm = (s: Storm) => {
+        let ref = REF_LON;
+        const place = (f: Fix) => {
+            ref = unwrap(f.lon, ref);
+            return [f.lat, ref] as [number, number];
+        };
+        const past = s.history.filter(f => f.t <= s.position.t).map(f => ({ f, p: place(f) }));
+        ref = past.length ? past[past.length - 1].p[1] : REF_LON;
+        const next = s.forecast.map(f => ({ f, p: place(f) }));
+        const head = place(s.position);
+        const name = esc(s.label);
+
+        if (s.area) {
+            ring(corridor(s.area, REF_LON), '#facc15', 0.18);
+        }
+        next.forEach(({ f, p }, i) => {
+            const wanted = i === 0 ? showRadii : showFutureRadii;
+            Object.keys(f.radii).forEach(kt => {
+                if (wanted && (i === 0 || kt === '34') && f.radii[kt].some(v => v > 0)) {
+                    ring(quadrantRing(p[0], p[1], f.radii[kt]), colour(+kt), i === 0 ? 0.15 : 0.05);
+                }
+            });
+        });
+        if (showPast && past.length) {
+            line(past.map(x => x.p), true);
+            past.forEach(({ f, p }) =>
+                dot(p[0], p[1], colour(f.wind), 3, `<b>${name}</b><br>${both(f.t)}<br>${f.wind} kt (${kmh(f.wind)} km/h)`),
+            );
+        }
+        if (next.length > 1) {
+            line(next.map(x => x.p), false);
+        }
+        next.slice(1).forEach(({ f, p }) =>
+            dot(p[0], p[1], colour(f.wind), 6, `<b>${name}</b><br>Prévision +${f.h} h<br>${both(f.t)}<br>${f.wind} kt (${kmh(f.wind)} km/h)`),
+        );
+        dot(head[0], head[1], colour(s.position.wind), 10, `<b>${name}</b><br>${both(s.position.t)}`)
+            .bindTooltip(esc(s.code), { permanent: true, direction: 'right', offset: [10, 0] });
+    };
+
+    const draw = () => {
+        clear();
+        storms.forEach(drawStorm);
+        if (showInvests) {
+            invests.forEach(inv => {
+                const lon = unwrap(inv.lon, REF_LON);
+                dot(inv.lat, lon, '#fde047', 8, `<b>Invest ${esc(inv.code)}</b><br>Risque sous 24 h : ${inv.chance || 'non précisé'}`)
+                    .bindTooltip(esc(inv.code), { permanent: true, direction: 'right', offset: [8, 0] });
+            });
+        }
+    };
+
+    const load = async (silent = false) => {
+        const mine = ++request;
+        demo = false;
+        loading = !silent;
+        try {
+            const res = await fetch(SOURCE, { cache: 'no-store' });
+            if (!res.ok) {
+                throw new Error(`erreur ${res.status}`);
+            }
+            const data = await res.json();
+            if (mine !== request) {
+                return;
+            }
+            const bad: string[] = [...(data.errors || [])];
+            const list: Storm[] = [];
+            for (const file of data.storms) {
+                try {
+                    list.push(parseTcw(file.tcw, file.id));
+                } catch (e) {
+                    bad.push(file.id);
+                }
+            }
+            const known = new Set(list.map(s => s.code));
+            storms = list;
+            invests = (data.advisories as string[]).flatMap(parseAbpw).filter(i => !known.has(i.code));
+            failed = bad;
+            generated = data.generated * 1000;
+            stale = Date.now() - generated > 3 * 3600000;
+            error = null;
+            draw();
+        } catch (e) {
+            if (mine === request) {
+                // On retire les anciens tracés : mieux vaut rien qu'une position périmée.
+                storms = [];
+                invests = [];
+                clear();
+                error = `Impossible de lire les données (${e instanceof Error ? e.message : e}). Vérifie que l'action donnees-jtwc a réussi sur GitHub.`;
+            }
+        } finally {
+            if (mine === request) {
+                loading = false;
+            }
+        }
+    };
+
+    const showDemo = () => {
+        request++;
+        demo = true;
+        loading = false;
+        error = null;
+        stale = false;
+        failed = [];
+        invests = [];
+        storms = [parseTcw(EXEMPLE, 'wp2726')];
+        draw();
+        focus(storms[0].position.lat, storms[0].position.lon);
+    };
+
+    export const onopen = (_params: unknown) => satellite();
+
+    onMount(() => {
+        satellite();
+        load();
+        timer = setInterval(() => demo || load(true), 10 * 60 * 1000);
+    });
+
+    onDestroy(() => {
+        request++;
+        clearInterval(timer);
+        clear();
+    });
+</script>
+
+<style lang="less">
+    .opt {
+        display: block;
+        font-size: 13px;
+        margin-bottom: 4px;
+    }
+    .card {
+        border: 1px solid rgba(128, 128, 128, 0.5);
+        border-radius: 8px;
+        padding: 8px 10px;
+        margin-bottom: 8px;
+        font-size: 13px;
+        cursor: pointer;
+    }
+    .dot {
+        display: inline-block;
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        margin-right: 4px;
+    }
+    .leg {
+        display: inline-block;
+        margin-right: 8px;
+    }
+</style>
