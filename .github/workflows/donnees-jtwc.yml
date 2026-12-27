@@ -1,0 +1,83 @@
+name: donnees-jtwc
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: donnees-jtwc
+jobs:
+  mise-a-jour:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Lire le JTWC
+        run: |
+          export OUT="$RUNNER_TEMP/jtwc.json"
+          node --input-type=module <<'FIN'
+          import fs from 'fs';
+
+          const BASE = 'https://www.metoc.navy.mil/jtwc/';
+          const out = process.env.OUT;
+
+          const get = async file => {
+              for (let attempt = 1; attempt <= 3; attempt++) {
+                  try {
+                      const res = await fetch(BASE + file, {
+                          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; plugin Windy Regard sur le ciel)' },
+                          signal: AbortSignal.timeout(30000),
+                      });
+                      if (res.ok) {
+                          return await res.text();
+                      }
+                      console.log(`${file} : erreur ${res.status}`);
+                  } catch (e) {
+                      console.log(`${file} : ${e.message}`);
+                  }
+                  await new Promise(r => setTimeout(r, 3000));
+              }
+              return null;
+          };
+
+          const rss = await get('rss/jtwc.rss');
+          if (!rss || !rss.includes('<rss')) {
+              // On échoue sans rien écrire : les dernières bonnes données restent en ligne.
+              console.error('JTWC injoignable');
+              process.exit(1);
+          }
+
+          const data = { generated: Math.floor(Date.now() / 1000), storms: [], advisories: [], errors: [] };
+          const ids = new Set([...rss.matchAll(/\/jtwc\/products\/((?:wp|sh|io|ep|cp)\d{4})\.tcw/g)].map(m => m[1]));
+
+          for (const id of ids) {
+              const tcw = await get(`products/${id}.tcw`);
+              if (tcw) {
+                  data.storms.push({ id, tcw });
+              } else {
+                  data.errors.push(id);
+              }
+          }
+          for (const file of ['abpwweb.txt', 'abioweb.txt']) {
+              const text = await get(`products/${file}`);
+              if (text) {
+                  data.advisories.push(text);
+              } else {
+                  data.errors.push(file);
+              }
+          }
+
+          fs.writeFileSync(out, JSON.stringify(data));
+          console.log(`OK : ${data.storms.length} système(s), ${data.errors.length} fichier(s) en échec`);
+          FIN
+      - name: Mettre en ligne
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/out"
+          cp "$RUNNER_TEMP/jtwc.json" "$RUNNER_TEMP/out/"
+          cd "$RUNNER_TEMP/out"
+          git init -q -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add jtwc.json
+          git commit -qm "Données JTWC"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}" data
