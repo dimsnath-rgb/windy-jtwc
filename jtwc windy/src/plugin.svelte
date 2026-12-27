@@ -1,16 +1,14 @@
-<section class="plugin__content">
-    <div
-        class="plugin__title plugin__title--chevron-back"
-        on:click={ () => bcast.emit('rqstOpen', 'menu') }
-    >
-    { title }
-    </div>
+<!-- Windy réserve un petit emplacement au plugin ; le menu, lui, flotte sur la carte. -->
+<section class="host">🌀 Cyclones JTWC</section>
 
-    <div class="bar" on:click={ () => (opened = !opened) }>
-        <span>🌀 <b>JTWC</b> · { summary }</span>
-        <span class="toggle">{ opened ? 'Fermer ▾' : 'Menu ▴' }</span>
-    </div>
+<div class="float" use:floating on:touchmove|stopPropagation on:wheel|stopPropagation>
+    <button class="fab" class:alert={ demo || stale || !!error } on:click={ () => (opened = !opened) }>
+        🌀 <b>JTWC</b>{#if demo}&nbsp;· EXEMPLE{:else}&nbsp;· { summary }{/if}
+        <span class="arrow">{ opened ? '▲' : '▼' }</span>
+    </button>
 
+    {#if opened}
+    <div class="menu">
     {#if error}
         <p class="note">{ error }</p>
     {/if}
@@ -20,17 +18,14 @@
     {#if demo}
         <p class="note">EXEMPLE du 7 octobre 2026, pas la situation actuelle.</p>
     {/if}
-
-    {#if opened}
-    <div class="menu">
     {#if failed.length}
-        <p class="size-xs mb-10">Fichiers non lus : { failed.join(', ') }. Vérifie sur le site du JTWC.</p>
+        <p class="small">Fichiers non lus : { failed.join(', ') }. Vérifie sur le site du JTWC.</p>
     {/if}
 
     <div class="mb-10">
-        <button class="button button--variant-orange size-s" on:click={ () => load() }>Actualiser</button>
-        <button class="button size-s" on:click={ satellite }>Image satellite</button>
-        <button class="button size-s" on:click={ demo ? () => load() : showDemo }>
+        <button class="btn main" on:click={ () => load() }>Actualiser</button>
+        <button class="btn" on:click={ satellite }>Image satellite</button>
+        <button class="btn" on:click={ demo ? () => load() : showDemo }>
             { demo ? 'Quitter l’exemple' : 'Voir un exemple' }
         </button>
     </div>
@@ -38,10 +33,10 @@
     <label class="opt"><input type="checkbox" bind:checked={ showPast } on:change={ draw } /> Trajectoire passée</label>
     <label class="opt"><input type="checkbox" bind:checked={ showRadii } on:change={ draw } /> Rayons de vent actuels (34, 50, 64 kt)</label>
     <label class="opt"><input type="checkbox" bind:checked={ showFutureRadii } on:change={ draw } /> Rayons de vent prévus (34 kt)</label>
-    <label class="opt mb-10"><input type="checkbox" bind:checked={ showInvests } on:change={ draw } /> Zones suspectes (invests)</label>
+    <label class="opt"><input type="checkbox" bind:checked={ showInvests } on:change={ draw } /> Zones suspectes (invests)</label>
 
     {#if !loading && !error && !storms.length}
-        <p class="size-s mb-10">Aucun cyclone ni alerte de formation en cours au JTWC.</p>
+        <p class="small">Aucun cyclone ni alerte de formation en cours au JTWC.</p>
     {/if}
 
     {#each storms as s (s.id)}
@@ -67,19 +62,20 @@
         {/each}
     {/if}
 
-    <div class="size-xs mt-10">
+    <div class="small">
         {#each SCALE as step}
             <span class="leg"><span class="dot" style="background:{ step.c }"></span>{ step.t }</span>
         {/each}
     </div>
-    <p class="size-xs mt-10">
+    <p class="small">
         Source : JTWC (US Navy / Air Force). Vents moyennés sur 1 minute, donc plus élevés que
         ceux de Météo-France ou du FMS (10 minutes). Ne remplace pas les alertes officielles.
         {#if generated && !demo}<br />Données reçues : { both(generated) }{/if}
     </p>
+    <button class="btn" on:click={ quit }>✕ Quitter le plugin</button>
     </div>
     {/if}
-</section>
+</div>
 
 <script lang="ts">
     import bcast from '@windy/broadcast';
@@ -133,6 +129,14 @@
               storms.length ? `${storms.length} système${storms.length > 1 ? 's' : ''}` : 'aucun cyclone',
               showInvests && invests.length ? `${invests.length} invest${invests.length > 1 ? 's' : ''}` : '',
           ].filter(Boolean).join(' · ');
+
+    // Déplace le menu au niveau de la page pour que les barres de Windy ne le cachent pas.
+    const floating = (node: HTMLElement) => {
+        document.body.appendChild(node);
+        return { destroy: () => node.remove() };
+    };
+
+    const quit = () => bcast.emit('rqstClose', config.name as any);
 
     const pick = (lat: number, lon: number) => {
         focus(lat, lon);
@@ -330,42 +334,81 @@
 </script>
 
 <style lang="less">
-    .bar {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 8px;
-        padding: 6px 10px;
-        margin-bottom: 4px;
-        border-radius: 16px;
-        border: 1px solid rgba(128, 128, 128, 0.5);
+    .host {
+        padding: 4px 8px;
+        font-size: 12px;
+    }
+    .float {
+        position: fixed;
+        left: 10px;
+        top: 110px;
+        z-index: 10000;
+        width: 320px;
+        max-width: calc(100vw - 90px);
+        font-family: sans-serif;
+        color: #fff;
+        line-height: 1.35;
+        pointer-events: none;
+    }
+    .fab {
+        pointer-events: auto;
+        padding: 9px 14px;
+        border: 1px solid rgba(255, 255, 255, 0.35);
+        border-radius: 22px;
+        background: rgba(30, 34, 40, 0.92);
+        color: #fff;
         font-size: 13px;
         cursor: pointer;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
     }
-    .toggle {
-        white-space: nowrap;
-        opacity: 0.8;
+    .fab.alert {
+        background: #a93226;
+    }
+    .arrow {
+        margin-left: 6px;
+        font-size: 10px;
+    }
+    .menu {
+        pointer-events: auto;
+        margin-top: 6px;
+        padding: 10px;
+        border-radius: 12px;
+        background: rgba(30, 34, 40, 0.94);
+        max-height: calc(100vh - 290px);
+        overflow-y: auto;
+        box-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
+        p {
+            margin: 0 0 8px;
+        }
+    }
+    .btn {
+        margin: 0 4px 6px 0;
+        padding: 5px 10px;
+        border: 1px solid rgba(255, 255, 255, 0.3);
+        border-radius: 14px;
+        background: transparent;
+        color: #fff;
+        font-size: 12px;
+        cursor: pointer;
+    }
+    .btn.main {
+        background: #9d0300;
+        border-color: #9d0300;
     }
     .note {
         font-size: 11px;
-        margin: 2px 0 4px;
         padding: 3px 8px;
         border-radius: 6px;
         background: rgba(200, 50, 50, 0.85);
-        color: #fff;
-    }
-    @media (max-width: 767px) {
-        .menu {
-            max-height: 45vh;
-            overflow-y: auto;
-        }
     }
     .opt {
         display: block;
+        color: #fff;
         font-size: 13px;
         margin-bottom: 4px;
     }
     .card {
+        color: #fff;
         border: 1px solid rgba(128, 128, 128, 0.5);
         border-radius: 8px;
         padding: 8px 10px;
@@ -379,6 +422,10 @@
         height: 9px;
         border-radius: 50%;
         margin-right: 4px;
+    }
+    .small {
+        font-size: 11px;
+        margin-top: 8px;
     }
     .leg {
         display: inline-block;
