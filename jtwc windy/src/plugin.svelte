@@ -144,20 +144,37 @@
 
     const focus = (lat: number, lon: number) => map.setView([lat, unwrap(lon, REF_LON)], 5);
 
-    const dot = (lat: number, lon: number, fill: string, radius: number, html: string) =>
-        add(
-            new L.CircleMarker([lat, lon], {
-                radius, color: '#000', weight: 1.5, fillColor: fill, fillOpacity: 1,
-            }),
-        ).bindPopup(html);
+    const popup = (lat: number, lon: number, html: string) =>
+        new L.Popup().setLatLng([lat, lon]).setContent(html).openOn(map);
+
+    // Point coloré (avec étiquette facultative) dessiné en HTML.
+    const dot = (lat: number, lon: number, fill: string, radius: number, html: string, label = '') => {
+        const size = radius * 2 + 3;
+        const text = label
+            ? `<span style="position:absolute;left:${size + 4}px;top:50%;transform:translateY(-50%);background:#fff;color:#000;font:bold 12px sans-serif;padding:1px 5px;border-radius:4px;white-space:nowrap">${label}</span>`
+            : '';
+        const icon = new L.DivIcon({
+            className: 'jtwc-icon',
+            html: `<div style="position:relative;width:${size}px;height:${size}px;box-sizing:border-box;border-radius:50%;border:1.5px solid #000;background:${fill};cursor:pointer">${text}</div>`,
+            iconSize: [size, size],
+            iconAnchor: [size / 2, size / 2],
+        });
+        add(new L.Marker([lat, lon], { icon })).on('click', () => popup(lat, lon, html));
+    };
 
     const line = (points: [number, number][], dashed: boolean) => {
         add(new L.Polyline(points, { color: '#000', weight: 5, opacity: 0.5 }));
         add(new L.Polyline(points, { color: '#fff', weight: 2.5, dashArray: dashed ? '6 7' : undefined }));
     };
 
-    const ring = (points: [number, number][], c: string, fill = 0.12) =>
-        add(new L.Polygon(points, { color: c, weight: 1.5, fillColor: c, fillOpacity: fill, interactive: false }));
+    // Zone colorée ; si Windy la refuse, on trace au moins son contour.
+    const ring = (points: [number, number][], c: string, fill = 0.12) => {
+        try {
+            add(new L.Polygon(points, { color: c, weight: 1.5, fillColor: c, fillOpacity: fill, interactive: false }));
+        } catch (e) {
+            add(new L.Polyline([...points, points[0]], { color: c, weight: 1.5 }));
+        }
+    };
 
     const drawStorm = (s: Storm) => {
         let ref = REF_LON;
@@ -194,19 +211,29 @@
         next.slice(1).forEach(({ f, p }) =>
             dot(p[0], p[1], colour(f.wind), 6, `<b>${name}</b><br>Prévision +${f.h} h<br>${both(f.t)}<br>${f.wind} kt (${kmh(f.wind)} km/h)`),
         );
-        dot(head[0], head[1], colour(s.position.wind), 10, `<b>${name}</b><br>${both(s.position.t)}`)
-            .bindTooltip(esc(s.code), { permanent: true, direction: 'right', offset: [10, 0] });
+        dot(head[0], head[1], colour(s.position.wind), 10, `<b>${name}</b><br>${both(s.position.t)}`, esc(s.code));
+    };
+
+    // Un problème de dessin ne doit ni cacher les données ni bloquer les autres tracés.
+    const attempt = (what: string, action: () => void) => {
+        try {
+            action();
+        } catch (e) {
+            error = `Affichage impossible pour ${what} (${e instanceof Error ? e.message : e}).`;
+        }
     };
 
     const draw = () => {
         clear();
-        storms.forEach(drawStorm);
+        error = null;
+        storms.forEach(s => attempt(s.code, () => drawStorm(s)));
         if (showInvests) {
-            invests.forEach(inv => {
-                const lon = unwrap(inv.lon, REF_LON);
-                dot(inv.lat, lon, '#fde047', 8, `<b>Invest ${esc(inv.code)}</b><br>Risque sous 24 h : ${inv.chance || 'non précisé'}`)
-                    .bindTooltip(esc(inv.code), { permanent: true, direction: 'right', offset: [8, 0] });
-            });
+            invests.forEach(inv =>
+                attempt(inv.code, () => {
+                    const lon = unwrap(inv.lon, REF_LON);
+                    dot(inv.lat, lon, '#fde047', 8, `<b>Invest ${esc(inv.code)}</b><br>Risque sous 24 h : ${inv.chance || 'non précisé'}`, esc(inv.code));
+                }),
+            );
         }
     };
 
@@ -238,7 +265,6 @@
             failed = bad;
             generated = data.generated * 1000;
             stale = Date.now() - generated > 3 * 3600000;
-            error = null;
             draw();
         } catch (e) {
             if (mine === request) {

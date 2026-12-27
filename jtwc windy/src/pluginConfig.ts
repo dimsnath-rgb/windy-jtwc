@@ -2,7 +2,7 @@ import type { ExternalPluginConfig } from '@windy/interfaces';
 
 const config: ExternalPluginConfig = {
     name: 'windy-plugin-jtwc-rsc',
-    version: '1.0.0',
+    version: '1.0.1',
     icon: '🌀',
     title: 'Cyclones JTWC - Regard sur le ciel',
     description: 'Trajectoires et alertes JTWC sur l image satellite de Windy.',
